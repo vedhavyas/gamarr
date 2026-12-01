@@ -429,20 +429,21 @@ func (m *Manager) organizeGame(jobID string, torrent *qbit.Torrent, platf, platS
 // IMPORT_MODE says, and the torrent is left seedable.
 func (m *Manager) importToVault(src string) (string, fileops.Mode, error) {
 	base := filepath.Join(m.cfg.GamesVaultPath, sanitizeFilename(filepath.Base(src)))
+	archive := m.cfg.VaultArchiveEnabled && fileops.Archivable(src)
 
 	// Occupancy is decided before either branch, and both take the same answer.
 	// Deciding it per branch is how the archive path came to refuse a duplicate
 	// while the plain path stored the same game a second time beside it.
-	if occ, done, occupied := acceptOccupiedVault(base, src); occupied {
+	if occ, done, occupied := acceptOccupiedVault(base, src, archive); occupied {
 		if done {
 			return occ, fileops.ModeCopy, nil
 		}
 		return occ, fileops.ModeCopy, fmt.Errorf("%w: %s", fileops.ErrDestinationOccupied, occ)
 	}
 
-	if m.cfg.VaultArchiveEnabled && fileops.Archivable(src) {
+	if archive {
 		dest := fileops.ArchiveDest(base)
-		if err := fileops.Archive(src, dest); err != nil {
+		if err := fileops.ArchiveReplace(src, dest); err != nil {
 			slog.Error("vault archive failed, download left in place",
 				"src", sanitizeLog(src), "dest", sanitizeLog(dest), "error", err)
 			return dest, fileops.ModeCopy, err
@@ -457,17 +458,25 @@ func (m *Manager) importToVault(src string) (string, fileops.Mode, error) {
 // for an import of src: the occupant, whether the import counts as already done,
 // and whether anything was there at all.
 //
-// It returns the path that EXISTS, never the one this import would have written.
-// A library row aimed at a path nothing wrote reads as a stored game to whatever
-// releases download copies, so the two must not be confused.
+// When occupied, dest is the path that EXISTS, never the one this import would
+// have written. A library row aimed at a path nothing wrote reads as a stored
+// game to whatever releases download copies, so the two must not be confused.
 //
 // An occupant only counts as this import when it could be an archive of src.
 // "Something is at this name" also covers a stale archive of another build, a
 // truncated leftover and a hand-placed file, and accepting those reports content
 // as stored that was never stored.
-func acceptOccupiedVault(base, src string) (dest string, done, occupied bool) {
+//
+// replacingArchive says this import writes the archive at base, so an archive
+// already at that name is the file it publishes over rather than an occupant to
+// adopt. A folder or plain file at the un-suffixed name is still a duplicate
+// decision: it is the other layout holding the same game.
+func acceptOccupiedVault(base, src string, replacingArchive bool) (dest string, done, occupied bool) {
 	occ, exists := fileops.VaultOccupied(base)
 	if !exists {
+		return "", false, false
+	}
+	if replacingArchive && occ == fileops.ArchiveDest(base) {
 		return "", false, false
 	}
 	if fileops.ArchiveHolds(occ, src) {

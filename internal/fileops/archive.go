@@ -98,19 +98,39 @@ func Archivable(src string) bool {
 }
 
 // Archive writes the tree at src into a single uncompressed tar at dest,
-// leaving src in place.
+// leaving src in place. It refuses when either vault layout already holds the
+// game; ArchiveReplace is the re-import that publishes over an earlier build.
+func Archive(src, dest string) error {
+	return archive(src, dest, false)
+}
+
+// ArchiveReplace writes the tree at src into a single uncompressed tar at dest,
+// leaving src in place and publishing over an archive already at dest.
+//
+// The new tar is written to a hidden partial in the same directory, synced, and
+// renamed over dest. The rename is the only step that replaces the old archive,
+// so a failure before it leaves the previous build in place rather than a
+// fileless gap. An occupant of the plain name still refuses: writing the
+// archive beside the other layout stores the same game twice at full size.
+func ArchiveReplace(src, dest string) error {
+	return archive(src, dest, true)
+}
+
+// archive is the write both entry points share. A nil return means every
+// regular file under src reached the archive and it is published at dest.
 //
 // The tar is a pure container, never compressed: a repack's payload is already
 // compressed, so a second pass costs hours of CPU for no size change.
 //
-// A nil return means every regular file under src reached the archive and the
-// archive is published at dest, on a name nothing else held. It does not mean
-// the bytes are safe on whatever backs the vault: the sync below reaches the
-// vault's own storage, which on an rclone mount is a local cache file, and the
-// upload to the remote happens afterwards and asynchronously, with failures
-// retried and logged somewhere Gamarr cannot read. Nothing may treat this
-// return as authority to delete the source.
-func Archive(src, dest string) error {
+// It does not mean the bytes are safe on whatever backs the vault: the sync
+// below reaches the vault's own storage, which on an rclone mount is a local
+// cache file, and the upload to the remote happens afterwards and asynchronously,
+// with failures retried and logged somewhere Gamarr cannot read. Nothing may
+// treat this return as authority to delete the source.
+func archive(src, dest string, replace bool) error {
+	// The occupancy check and the publish are two steps, so both have to sit
+	// inside this lock: outside it two imports resolving to one name both pass
+	// the check and one silently replaces the other.
 	defer lockDest(dest)()
 
 	wantFiles, wantBytes, err := censusOf(src)
@@ -120,7 +140,12 @@ func Archive(src, dest string) error {
 	if wantFiles == 0 {
 		return fmt.Errorf("refusing to archive %s: it holds no regular files", src)
 	}
-	if occupied, ok := VaultOccupied(strings.TrimSuffix(dest, TarExt)); ok {
+	base := strings.TrimSuffix(dest, TarExt)
+	if replace {
+		if _, err := os.Lstat(base); err == nil {
+			return fmt.Errorf("%w: %s", ErrDestinationOccupied, base)
+		}
+	} else if occupied, ok := VaultOccupied(base); ok {
 		return fmt.Errorf("%w: %s", ErrDestinationOccupied, occupied)
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {

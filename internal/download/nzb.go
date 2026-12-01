@@ -275,10 +275,11 @@ func (m *Manager) organizeNZBDownloadWithClient(jobID, storagePath, title, platf
 		})
 		return
 	}
+	archive := isPC && m.cfg.VaultArchiveEnabled && fileops.Archivable(storagePath)
 	if isPC {
 		// Same decision, same helper as the torrent path: these two drifted once
 		// already, with one refusing a duplicate while the other stored it twice.
-		if occ, done, occupied := acceptOccupiedVault(dest, storagePath); occupied {
+		if occ, done, occupied := acceptOccupiedVault(dest, storagePath, archive); occupied {
 			if done {
 				m.completeNZBOrganize(jobID, occ, title, platf, platSlug, isPC, sourceClient, fileops.ModeCopy)
 				return
@@ -293,7 +294,6 @@ func (m *Manager) organizeNZBDownloadWithClient(jobID, storagePath, title, platf
 		os.MkdirAll(filepath.Dir(dest), 0755)
 	}
 
-	archive := isPC && m.cfg.VaultArchiveEnabled && fileops.Archivable(storagePath)
 	// An archive leaves the download in staging, unlike the move it replaces, and
 	// it is deliberately not removed: a successful write to the vault says the
 	// bytes reached the mount's cache, not the remote behind it, so nothing at
@@ -305,7 +305,7 @@ func (m *Manager) organizeNZBDownloadWithClient(jobID, storagePath, title, platf
 	if archive {
 		mode = fileops.ModeCopy
 		dest = fileops.ArchiveDest(dest)
-		err = fileops.Archive(storagePath, dest)
+		err = fileops.ArchiveReplace(storagePath, dest)
 	} else {
 		err = moveContent(storagePath, dest)
 	}
